@@ -55,6 +55,7 @@ app.use('/', require('./routes/channels'));
 app.use('/', require('./routes/admin-orders'));
 app.use('/', require('./routes/admin-analytics'));
 app.use('/', require('./routes/engagement'));
+app.use('/', require('./routes/whatsapp-webhook'));
 
 // 6. Gestionnaire d'erreurs global
 app.use((err, req, res, next) => {

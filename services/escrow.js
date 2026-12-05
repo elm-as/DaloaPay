@@ -82,6 +82,7 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
 
   let firstOrderId = null;
   const orderIds = [];
+  let sellerIndex = 0;
 
   for (const [sellerId, group] of groups.entries()) {
     const productAmount = group.reduce((s, i) => s + (i.product_amount || 0), 0);
@@ -270,6 +271,7 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
         orderId: order.id,
       }).catch((e) => console.error('[Push Order Error]:', e));
     }
+    sellerIndex += 1;
   }
 
   // Initialisation de la tournée groupée multi-vendeurs (F06) si >= 2 vendeurs en livraison

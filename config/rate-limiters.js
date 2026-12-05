@@ -5,7 +5,16 @@ const globalLimiter = rateLimit({
   max: 100, // 100 requêtes par 15 min par IP
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.path === '/whatsapp/webhook',
   message: { success: false, message: 'Trop de requêtes globales. Veuillez patienter.' },
+});
+
+const whatsappWebhookLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 600, // Meta envoie depuis un pool restreint d'IP partagées
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Trop de notifications webhook WhatsApp.' },
 });
 
 const createPaymentLimiter = rateLimit({
@@ -34,6 +43,7 @@ const payoutLimiter = rateLimit({
 
 module.exports = {
   globalLimiter,
+  whatsappWebhookLimiter,
   createPaymentLimiter,
   checkPaymentLimiter,
   payoutLimiter,
