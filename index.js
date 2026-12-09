@@ -51,7 +51,6 @@ app.use('/', require('./routes/payouts'));
 app.use('/', require('./routes/payout-webhook'));
 app.use('/', require('./routes/notifications'));
 app.use('/', require('./routes/notifications-webhook'));
-app.use('/', require('./routes/channels'));
 app.use('/', require('./routes/admin-orders'));
 app.use('/', require('./routes/admin-analytics'));
 app.use('/', require('./routes/engagement'));
