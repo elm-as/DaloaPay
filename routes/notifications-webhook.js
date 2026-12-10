@@ -154,7 +154,26 @@ async function handleOrderUpdateWebhook(supabase, { record, oldRecord }) {
   const copies = buildOrderNotificationCopies(record, itemTitle);
   const dispatches = [];
 
-  if (record.buyer_id) {
+  // Réglage « Ma commande avance » : coupé, on n'envoie plus les étapes normales.
+  // Annulations et litiges partent toujours.
+  const isProgress = ['paid', 'in_transit', 'picked_up', 'delivered', 'completed'].includes(record.status);
+  const mutedUsers = new Set();
+  if (isProgress) {
+    const ids = [record.buyer_id, record.seller_id].filter(Boolean);
+    try {
+      const { data: prefs } = await supabase
+        .from('notification_preferences')
+        .select('user_id, order_updates')
+        .in('user_id', ids);
+      (prefs || []).forEach((p) => {
+        if (p.order_updates === false) mutedUsers.add(p.user_id);
+      });
+    } catch (prefErr) {
+      console.warn('[PushWebhook/orders] Lecture des préférences échouée:', prefErr.message);
+    }
+  }
+
+  if (record.buyer_id && !mutedUsers.has(record.buyer_id)) {
     dispatches.push(
       sendPushToUser(
         record.buyer_id,
@@ -163,7 +182,7 @@ async function handleOrderUpdateWebhook(supabase, { record, oldRecord }) {
       )
     );
   }
-  if (record.seller_id && copies.sellerMsg) {
+  if (record.seller_id && copies.sellerMsg && !mutedUsers.has(record.seller_id)) {
     dispatches.push(
       sendPushToUser(
         record.seller_id,
