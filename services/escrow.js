@@ -71,6 +71,8 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
   }));
 
   const address = meta.delivery_address || personalInfo?.delivery_address || 'Daloa';
+  // « Offrir » : le livreur appelle le destinataire, pas l'acheteur.
+  const gift = meta.gift && meta.gift.recipient_phone ? meta.gift : null;
   const deliveryMode = meta.delivery_mode || personalInfo?.delivery_mode || 'delivery';
   const isPickup = deliveryMode === 'pickup_point' || deliveryMode === 'pickup';
 
@@ -119,6 +121,14 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
         delivery_lng: isPickup ? null : first.delivery_lng,
         distance_km: first.distance_km,
         status: 'paid',
+        ...(gift
+          ? {
+              is_gift: true,
+              recipient_name: gift.recipient_name,
+              recipient_phone: gift.recipient_phone,
+              gift_message: gift.message || null,
+            }
+          : {}),
       })
       .select('id')
       .single();
@@ -257,6 +267,7 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
       delivery_price: deliveryFee || 0,
       seller_id: sellerId,
       is_private: isPickup,
+      ...(gift ? { recipient_name: gift.recipient_name, recipient_phone: gift.recipient_phone } : {}),
     });
 
     if (sellerId) {
