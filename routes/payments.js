@@ -1,3 +1,4 @@
+const { parseGift } = require('../services/gift');
 const express = require('express');
 const router = express.Router();
 const { ENV, checkConfig, getSupabaseAdminClient } = require('../config/env');
@@ -131,6 +132,11 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
       let resolvedPlan = null;
 
       if (type === 'order') {
+        // « Offrir » : livré à quelqu'un d'autre, toujours payé ici en ligne.
+        const gift = parseGift(req.body.gift);
+        if (gift && gift.error) {
+          return res.status(400).json({ success: false, reason: 'gift_invalid', message: gift.error });
+        }
         let metaItems;
         let quoteId = null;
         try {
@@ -166,6 +172,14 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
           throw err;
         }
 
+        if (gift && metaItems.some((i) => (i.delivery_mode || 'delivery') !== 'delivery')) {
+          return res.status(400).json({
+            success: false,
+            reason: 'gift_needs_delivery',
+            message: 'Un cadeau est livré chez la personne : choisissez la livraison.',
+          });
+        }
+
         const { data: escrow, error: escrowErr } = await supabase
           .from('escrow_transactions')
           .insert({
@@ -183,6 +197,7 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
               delivery_address: metaItems[0].delivery_address,
               delivery_mode: metaItems[0].delivery_mode,
               quote_id: quoteId,
+              ...(gift ? { gift } : {}),
             },
           })
           .select('id')
