@@ -57,9 +57,25 @@ async function attachPaymentSession(supabase, { type, transactionId, token, paym
   const metaCol = isOrder ? 'order_metadata' : 'metadata';
   const tokenCol = isOrder ? 'payment_reference' : 'provider_token';
 
-  const { data: cur } = await supabase.from(table).select(metaCol).eq('id', transactionId).maybeSingle();
+  const { data: cur, error: readErr } = await supabase.from(table).select(metaCol).eq('id', transactionId).maybeSingle();
+  if (readErr) console.warn(`[attachPaymentSession] lecture ${table}.${metaCol} impossible:`, readErr.message);
   const updatedMeta = { ...(cur?.[metaCol] || {}), checkout_url: paymentUrl };
-  await supabase.from(table).update({ [tokenCol]: token, [metaCol]: updatedMeta }).eq('id', transactionId);
+
+  // Le token prestataire est indispensable : sans lui, ni le webhook ni
+  // check-payment ne peuvent confirmer le paiement. On ne laisse donc jamais
+  // cet enregistrement échouer en silence.
+  const { error: updErr } = await supabase
+    .from(table)
+    .update({ [tokenCol]: token, [metaCol]: updatedMeta })
+    .eq('id', transactionId);
+  if (updErr) {
+    console.error(`[attachPaymentSession] ${table} ${transactionId}: échec avec ${metaCol}:`, updErr.message);
+    const { error: tokenOnlyErr } = await supabase.from(table).update({ [tokenCol]: token }).eq('id', transactionId);
+    if (tokenOnlyErr) {
+      console.error(`[attachPaymentSession] ${table} ${transactionId}: token non enregistré:`, tokenOnlyErr.message);
+      throw new Error('Impossible d’enregistrer la session de paiement. Réessayez dans un instant.');
+    }
+  }
 
   return { success: true, transactionId, token, paymentUrl, payment_url: paymentUrl };
 }
