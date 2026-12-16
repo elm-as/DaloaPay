@@ -125,13 +125,18 @@ router.post('/process-payouts', allowSecretOrAuthenticatedUser, payoutLimiter, a
             idempotencyKey: payout.id,
           });
 
+          console.log(`[payouts] SasPay ${payout.id}:`, JSON.stringify(result));
           if (result.ok && result.id) {
-            await supabase.from('payouts').update({ provider_token: result.id }).eq('id', payout.id);
+            await supabase.from('payouts').update({
+              provider_token: result.id,
+              provider_response: { ...result, received_at: new Date().toISOString() },
+            }).eq('id', payout.id);
             results.push({ id: payout.id, status: 'processing', token: result.id, provider: 'saspay' });
           } else {
             await supabase.from('payouts').update({
               status: 'failed',
               failure_reason: result.message || 'Erreur SasPay Payout',
+              provider_response: { ...result, received_at: new Date().toISOString() },
             }).eq('id', payout.id);
             results.push({ id: payout.id, status: 'failed', reason: result.message, provider: 'saspay' });
           }
@@ -154,13 +159,30 @@ router.post('/process-payouts', allowSecretOrAuthenticatedUser, payoutLimiter, a
           };
 
           const result = await sendWithdraw(payload, MONEYFUSION_PRIVATE_KEY);
-          if (result.statut === true) {
-            await supabase.from('payouts').update({ provider_token: result.tokenPay }).eq('id', payout.id);
+          // On garde toujours la réponse brute : sans elle, impossible de savoir
+          // après coup ce que MoneyFusion a répondu.
+          const providerResponse = { ...result, received_at: new Date().toISOString() };
+          console.log(`[payouts] MoneyFusion ${payout.id}:`, JSON.stringify(result));
+          if (result.statut === true && result.tokenPay) {
+            await supabase.from('payouts').update({
+              provider_token: result.tokenPay,
+              provider_response: providerResponse,
+            }).eq('id', payout.id);
             results.push({ id: payout.id, status: 'processing', token: result.tokenPay, provider: 'moneyfusion' });
+          } else if (result.statut === true) {
+            // Accepté sans numéro de suivi : on ne peut ni le suivre ni le relancer
+            // sans risquer de payer deux fois. Il reste "processing" (pas "failed",
+            // que retry_failed renverrait) avec une note pour vérification manuelle.
+            await supabase.from('payouts').update({
+              provider_response: providerResponse,
+              failure_reason: `Accepté sans tokenPay : vérifier auprès de MoneyFusion avant toute relance (${result.message || 'pas de message'})`,
+            }).eq('id', payout.id);
+            results.push({ id: payout.id, status: 'processing', token: null, warning: 'missing_tokenPay', message: result.message, provider: 'moneyfusion' });
           } else {
             await supabase.from('payouts').update({
               status: 'failed',
               failure_reason: result.message || 'Erreur API MoneyFusion',
+              provider_response: providerResponse,
             }).eq('id', payout.id);
             results.push({ id: payout.id, status: 'failed', reason: result.message, provider: 'moneyfusion' });
           }
