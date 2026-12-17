@@ -45,7 +45,7 @@ async function handleMoneyFusionWebhook(req, res, personal) {
   const supabase = getSupabaseAdminClient();
   if (!supabase) return res.status(503).json({ ok: false, message: 'DB indisponible' });
 
-  const isOrder = type === 'order';
+  const isOrder = type === 'order' || type === 'food_order';
   const table = isOrder ? 'escrow_transactions' : 'monetization_transactions';
 
   const { data: tx, error } = await supabase.from(table).select('*').eq('id', transactionId).maybeSingle();

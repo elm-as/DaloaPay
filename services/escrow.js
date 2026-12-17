@@ -10,6 +10,16 @@ const generateOTP = () => crypto.randomInt(100000, 1000000).toString();
  * qu'un seul appel (webhook ou polling) crée les commandes.
  */
 async function createOrderFromEscrow(supabase, escrow, personalInfo) {
+  // DaloaFood : la commande existe déjà, on la passe en « payée » (ou on rembourse si elle a expiré).
+  if (escrow.order_metadata && escrow.order_metadata.kind === 'food') {
+    const { data, error } = await supabase.rpc('food_confirm_payment', { p_escrow_id: escrow.id });
+    if (error) throw error;
+    if (!data || data.success === false) {
+      console.error(`[food] confirmation impossible escrow=${escrow.id}:`, data && data.reason);
+    }
+    return escrow.order_id;
+  }
+
   if (escrow.order_id) {
     return escrow.order_id;
   }
