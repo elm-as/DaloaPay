@@ -52,7 +52,7 @@ function normalizeCustomerPhone(phone) {
  * Associe le token et l'URL de paiement à la transaction Supabase.
  */
 async function attachPaymentSession(supabase, { type, transactionId, token, paymentUrl }) {
-  const isOrder = type === 'order';
+  const isOrder = type === 'order' || type === 'food_order';
   const table = isOrder ? 'escrow_transactions' : 'monetization_transactions';
   const metaCol = isOrder ? 'order_metadata' : 'metadata';
   const tokenCol = isOrder ? 'payment_reference' : 'provider_token';
@@ -83,7 +83,7 @@ async function attachPaymentSession(supabase, { type, transactionId, token, paym
 // 1) Créer un paiement (Order Escrow ou Monétisation) — MoneyFusion ou SasPay
 router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, async (req, res) => {
   const userId = req.user.id;
-  const lockKey = `${userId}:${req.body.type}:${req.body.quoteId || req.body.plan || req.body.amount || ''}`;
+  const lockKey = `${userId}:${req.body.type}:${req.body.orderId || req.body.quoteId || req.body.plan || req.body.amount || ''}`;
 
   if (inFlightRequests.has(lockKey)) {
     return res.status(409).json({
@@ -101,7 +101,7 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
         return res.status(403).json({ success: false, message: 'Utilisateur non autorisé pour ce paiement.' });
       }
 
-      const allowedTypes = ['seller_badge', 'order', 'credits_pack_5', 'credits_pack_12', 'credits_pack_30'];
+      const allowedTypes = ['seller_badge', 'order', 'food_order', 'credits_pack_5', 'credits_pack_12', 'credits_pack_30'];
       if (!type || !allowedTypes.includes(type)) {
         return res.status(400).json({ success: false, message: 'Type de paiement invalide.' });
       }
@@ -147,7 +147,59 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
       let finalAmount = 0;
       let resolvedPlan = null;
 
-      if (type === 'order') {
+      if (type === 'food_order') {
+        // DaloaFood : payer une commande déjà créée par food_checkout (en attente de paiement).
+        const orderId = String(req.body.orderId || '');
+        if (!/^[0-9a-f-]{36}$/i.test(orderId)) {
+          return res.status(400).json({ success: false, reason: 'order_invalid', message: 'Commande invalide.' });
+        }
+        const { data: order } = await supabase
+          .from('orders')
+          .select('id, buyer_id, seller_id, order_type, status, food_status, total_amount, product_amount, delivery_fee, platform_commission, reserve_fee')
+          .eq('id', orderId)
+          .maybeSingle();
+        if (!order || order.buyer_id !== userId || order.order_type !== 'food') {
+          return res.status(404).json({ success: false, reason: 'order_not_found', message: 'Commande introuvable.' });
+        }
+        if (order.status !== 'pending' || order.food_status !== 'awaiting_payment') {
+          return res.status(409).json({ success: false, reason: 'order_not_payable', message: 'Cette commande ne peut plus être payée. Elle a peut-être expiré.' });
+        }
+        finalAmount = Number(order.total_amount);
+
+        // Nouvel essai de paiement : on réutilise l'escrow en attente.
+        const { data: existing } = await supabase
+          .from('escrow_transactions')
+          .select('id')
+          .eq('order_id', order.id)
+          .eq('status', 'pending')
+          .maybeSingle();
+        if (existing) {
+          transactionId = existing.id;
+        } else {
+          const { data: escrow, error: escrowErr } = await supabase
+            .from('escrow_transactions')
+            .insert({
+              order_id: order.id,
+              buyer_id: userId,
+              seller_id: order.seller_id,
+              total_amount: finalAmount,
+              seller_amount: Number(order.product_amount) - Number(order.platform_commission || 0),
+              delivery_fee: Number(order.delivery_fee || 0),
+              platform_fee: Number(order.platform_commission || 0) + Number(order.reserve_fee || 0),
+              status: 'pending',
+              payment_method: 'mobile_money',
+              order_metadata: { kind: 'food', order_id: order.id },
+            })
+            .select('id')
+            .single();
+          if (escrowErr || !escrow) {
+            console.error('Food escrow creation error:', escrowErr);
+            return res.status(500).json({ success: false, message: 'Erreur création du paiement.' });
+          }
+          transactionId = escrow.id;
+        }
+
+      } else if (type === 'order') {
         // « Offrir » : livré à quelqu'un d'autre, toujours payé ici en ligne.
         const gift = parseGift(req.body.gift);
         if (gift && gift.error) {
@@ -244,7 +296,10 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
       const baseUrl = ENV.SITE_URL.replace(/\/$/, '');
       const isApp = req.body.source === 'app' || req.body.platform === 'app';
       const sourceParam = isApp ? '&source=app' : '';
-      const returnUrl = `${baseUrl}/payment/success?transactionId=${transactionId}&type=${type}${sourceParam}`;
+      const foodBase = (ENV.FOOD_SITE_URL || `${baseUrl}/food`).replace(/\/$/, '');
+      const returnUrl = type === 'food_order'
+        ? `${foodBase}/commande/${req.body.orderId}?paid=1`
+        : `${baseUrl}/payment/success?transactionId=${transactionId}&type=${type}${sourceParam}`;
       const host = req.get('host');
       const webhookUrl = ENV.PUBLIC_API_URL
         ? `${ENV.PUBLIC_API_URL}/payment-webhook`
@@ -264,6 +319,7 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
       const labelByType = {
         seller_badge: resolvedPlan === 'yearly' ? 'Pass Vendeur Pro (1 an)' : 'Pass Vendeur Pro (30 jours)',
         order: 'Achat de produit sur DaloaMarket',
+        food_order: 'Repas DaloaFood',
         credits_pack_5: 'Pack Bronze (5 crédits de boost)',
         credits_pack_12: 'Pack Argent (12 crédits de boost)',
         credits_pack_30: 'Pack Or (30 crédits de boost)',

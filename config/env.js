@@ -12,6 +12,8 @@ const ENV = {
   SUPABASE_URL: process.env.SUPABASE_URL,
   SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
   SITE_URL: process.env.SITE_URL || 'https://daloamarket.com',
+  // Site DaloaFood (retour après paiement d'un repas). Par défaut : SITE_URL/food.
+  FOOD_SITE_URL: process.env.FOOD_SITE_URL || '',
   PUBLIC_API_URL: (process.env.PUBLIC_API_URL || 'https://api.daloamarket.com').replace(/\/$/, ''),
   ADMIN_SECRET: process.env.ADMIN_SECRET || '',
   PUSH_WEBHOOK_SECRET: process.env.PUSH_WEBHOOK_SECRET || '',
