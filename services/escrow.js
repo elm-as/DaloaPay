@@ -148,6 +148,8 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
       throw new Error('Erreur création order: ' + (orderErr?.message || 'unknown'));
     }
 
+    // Position du vendeur dans la boucle : 0 pour le premier (séquestre principal).
+    const sellerIndex = orderIds.length;
     orderIds.push(order.id);
 
     if (sellerIndex === 0) {
