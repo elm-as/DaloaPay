@@ -23,16 +23,17 @@ router.post('/payout-webhook', requireWebhookSecret(ENV.PAYOUT_WEBHOOK_SECRET, '
     const isCancelled = event === 'payout.session.cancelled' || event === 'payout.failed';
 
     if (isSuccess) {
-      const { data: updated } = await supabase
+      const { data: updated, error: updateErr } = await supabase
         .from('payouts')
         .update({ status: 'paid', completed_at: new Date().toISOString() })
         .eq('provider_token', refToken)
-        .select('id, recipient_id, recipient_type, net_amount')
+        .select('id, user_id, type, amount')
         .maybeSingle();
-      if (updated?.recipient_id) {
-        const isDriver = updated.recipient_type === 'delivery';
-        const amt = Number(updated.net_amount || 0).toLocaleString('fr-FR');
-        sendPushToUser(updated.recipient_id, {
+      if (updateErr) throw updateErr;
+      if (updated?.user_id) {
+        const isDriver = updated.type === 'delivery';
+        const amt = Number(updated.amount || 0).toLocaleString('fr-FR');
+        sendPushToUser(updated.user_id, {
           title: '💸 Versement Mobile Money envoyé !',
           body: `Votre virement de ${amt} FCFA a été crédité sur votre compte Mobile Money.`,
           url: isDriver ? '/earnings' : '/mes-paiements',
@@ -42,16 +43,17 @@ router.post('/payout-webhook', requireWebhookSecret(ENV.PAYOUT_WEBHOOK_SECRET, '
         });
       }
     } else if (isCancelled) {
-      const { data: updated } = await supabase
+      const { data: updated, error: updateErr } = await supabase
         .from('payouts')
         .update({ status: 'failed', failure_reason: message || 'Annulé par passerelle de paiement' })
         .eq('provider_token', refToken)
-        .select('id, recipient_id, recipient_type, net_amount')
+        .select('id, user_id, type, amount')
         .maybeSingle();
-      if (updated?.recipient_id) {
-        const isDriver = updated.recipient_type === 'delivery';
-        const amt = Number(updated.net_amount || 0).toLocaleString('fr-FR');
-        sendPushToUser(updated.recipient_id, {
+      if (updateErr) throw updateErr;
+      if (updated?.user_id) {
+        const isDriver = updated.type === 'delivery';
+        const amt = Number(updated.amount || 0).toLocaleString('fr-FR');
+        sendPushToUser(updated.user_id, {
           title: '⚠️ Échec du versement Mobile Money',
           body: `Le virement de ${amt} FCFA n'a pas abouti. Vérifiez votre numéro de retrait.`,
           url: isDriver ? '/payout-setup' : '/settings/payout',
