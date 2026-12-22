@@ -133,6 +133,39 @@ router.post('/push/send', requireAdminSecret, async (req, res) => {
   }
 });
 
+const TEST_DELAY_MS = 6000;
+const TEST_COOLDOWN_MS = 20 * 1000;
+const lastTestByUser = new Map();
+
+/**
+ * Alerte d'essai demandée par un utilisateur, pour lui-même uniquement.
+ * Envoyée après quelques secondes : il a le temps de verrouiller son écran.
+ */
+router.post('/push/test', requireAuthenticatedUser, async (req, res) => {
+  const userId = req.user.id;
+  const now = Date.now();
+  if (now - (lastTestByUser.get(userId) || 0) < TEST_COOLDOWN_MS) {
+    return res.status(429).json({ success: false, message: 'Attendez quelques secondes avant un nouvel essai.' });
+  }
+  if (lastTestByUser.size > 1000) lastTestByUser.clear();
+  lastTestByUser.set(userId, now);
+
+  const isDelivery = req.body?.app_type === 'delivery';
+  setTimeout(() => {
+    sendPushToUser(
+      userId,
+      {
+        title: 'Alerte d’essai',
+        body: 'Tout marche. Les prochaines alertes arriveront comme celle-ci.',
+        url: isDelivery ? '/dashboard/alertes' : '/',
+        tag: isDelivery ? 'delivery-test' : 'user-test',
+      },
+      { appType: isDelivery ? 'delivery' : 'market' }
+    ).catch((err) => console.warn('[Push Test]:', err.message));
+  }, TEST_DELAY_MS);
+  return res.json({ success: true, delay_ms: TEST_DELAY_MS });
+});
+
 router.post('/push/register', requireAuthenticatedUser, async (req, res) => {
   try {
     const { expo_push_token, app_type, endpoint, keys_p256dh, keys_auth, user_agent } = req.body || {};
