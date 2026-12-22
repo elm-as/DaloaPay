@@ -144,6 +144,18 @@ function toWebPayload(p) {
   };
 }
 
+/**
+ * Sans « urgency: high », Android garde la notification en attente quand le
+ * téléphone dort. Une course ouverte à tous n'intéresse plus personne après
+ * quelques minutes : inutile de la livrer le lendemain.
+ */
+function webPushOptions(payload) {
+  const tag = (typeof payload === 'object' && payload?.tag) || '';
+  if (tag.startsWith('delivery-open-') || tag === 'delivery-test') return { urgency: 'high', TTL: 15 * 60 };
+  if (/^(delivery-|chat-|order-)/.test(tag)) return { urgency: 'high', TTL: 24 * 60 * 60 };
+  return { urgency: 'normal', TTL: 3 * 24 * 60 * 60 };
+}
+
 async function sendWebPush(subscription, payload) {
   try {
     const pushSubscription = {
@@ -154,7 +166,7 @@ async function sendWebPush(subscription, payload) {
       },
     };
     const stringPayload = JSON.stringify(toWebPayload(payload));
-    await webpush.sendNotification(pushSubscription, stringPayload);
+    await webpush.sendNotification(pushSubscription, stringPayload, webPushOptions(payload));
     return { success: true };
   } catch (err) {
     const status = err.statusCode || err.status;
