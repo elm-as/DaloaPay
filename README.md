@@ -1,49 +1,61 @@
-# 💳 DaloaPay — API Microservice de Paiement Express.js
+# DaloaPay
 
-> **Microservice de traitement des paiements Mobile Money** pour l'écosystème **DM&DD** (DaloaMarket + DaloaDelivery).  
-> Repo GitHub : [`elm-as/DaloaPay`](https://github.com/elm-as/DaloaPay)
+Le serveur commun de DaloaMarket, DaloaDelivery et DaloaFood : paiements Mobile Money, reversements, prix de livraison et notifications.
+Node.js et Express, hébergé sur Render, en ligne sur `api.daloamarket.com`.
 
----
+## Rôle
 
-## 📖 Description
-
-DaloaPay est un microservice Node.js / Express.js déployé sur **Railway**. Il gère la communication sécurisée entre la marketplace, les webhooks du prestataire Mobile Money (**Money Fusion**) et la base de données **Supabase** via la clé `service_role`.
-
-### Rôles principaux :
-- **Paiements sécurisés** : Initialisation des paiements Mobile Money (Orange Money, MTN MoMo, Wave, Moov).
-- **Escrow / Séquestre** : Gestion du cycle de séquestre (fonds bloqués jusqu'à confirmation de livraison).
-- **Webhooks & Idempotence** : Réception des notifications instantanées de paiement.
-- **Auto-release & Payouts** : Déclenchement automatique des versements aux vendeurs et livreurs.
-
----
-
-## 🚀 Déploiement Railway
-
-### 1. Variables d'environnement (Railway Dashboard)
-
-Dans Railway Dashboard → **Variables** :
-
-```env
-PORT=3000
-FUSION_API_URL=
-SUPABASE_URL=https://<your-project>.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=<your-service-role-key>
-SITE_URL=
+```mermaid
+sequenceDiagram
+    participant C as Site ou app
+    participant P as DaloaPay
+    participant M as MoneyFusion
+    participant B as Supabase
+    C->>P: /create-payment
+    P->>M: Demande de paiement
+    M-->>P: /payment-webhook
+    P->>M: Vérification du statut et du montant
+    P->>B: Commande payée
+    B->>P: Reversement après la remise
 ```
 
-### 2. Endpoints API
+- Le montant est calculé ici à partir de la base, jamais repris de l'écran.
+- Une confirmation reçue est toujours revérifiée auprès du prestataire, et ne compte qu'une fois.
+- SasPay est prévu en secours (`PAYMENT_PROVIDER`).
 
-| Méthode | Endpoint | Description |
-|---------|----------|-------------|
-| `GET` | `/` | Health check et statut du service |
-| `POST` | `/create-payment` | Initie un paiement Mobile Money pour une commande ou option |
-| `GET` | `/check-payment?transactionId=xxx` | Vérifie l'état d'un paiement en direct |
-| `POST` | `/payment-webhook` | Webhook de callback appelé par Money Fusion |
+## Adresses principales
 
----
+| Adresse | Accès |
+|---|---|
+| `GET /health` | Public |
+| `POST /quote` | Utilisateur connecté : prix d'une commande |
+| `POST /create-payment` | Utilisateur connecté |
+| `GET /check-payment` | Statut d'un paiement, nombre d'appels limité |
+| `POST /payment-webhook`, `/saspay-webhook`, `/payout-webhook` | Prestataires de paiement |
+| `POST /process-payouts` | Secret serveur ou utilisateur concerné |
+| `POST /push/...` | Selon l'adresse : utilisateur, administrateur ou secret |
+| `/admin/...` | Administrateurs |
 
-## 📄 Licence & Propriété Intellectuelle
+## Lancer en local
 
-**Projet propriétaire d'ElmasCore (Elmas) — Tous droits réservés © 2025-2026.**
+```bash
+npm install
+cp .env.example .env     # puis remplir
+npm start                # http://localhost:3000
+npm test                 # tests des paiements, reversements et accès
+```
 
-Ce code source et sa documentation sont la propriété exclusive d'**ElmasCore**. Toute copie, reproduction, distribution ou réutilisation partielle ou totale est strictement interdite sans autorisation écrite préalable. Veuillez consulter le fichier [LICENSE](./LICENSE) pour les termes complets.
+Les tests n'appellent ni la vraie base ni le prestataire de paiement.
+
+## Variables
+
+Elles sont toutes décrites dans [.env.example](.env.example). `SUPABASE_SERVICE_ROLE_KEY` donne tous les droits sur la base : à garder uniquement dans les réglages de l'hébergeur, jamais dans git.
+
+## Mise en ligne
+
+Render déploie la branche `main`.
+
+## Licence
+
+Projet propriétaire d'ElmasCore. Tous droits réservés, 2025-2026.
+Aucune copie, distribution ou réutilisation sans accord écrit. Voir [LICENSE](./LICENSE).
