@@ -2,8 +2,9 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const { checkConfig, getSupabaseAdminClient, ENV } = require('../config/env');
+const { webhookLimiter } = require('../config/rate-limiters');
 const { checkPaymentNotification } = require('../services/moneyfusion');
-const { getCheckoutSession, verifyTransaction } = require('../services/saspay');
+const { getCheckoutSession } = require('../services/saspay');
 const { createOrderFromEscrow } = require('../services/escrow');
 const { isUnderpaid, paidGrossAmount, confirmMonetizationOnce } = require('../services/monetization');
 
@@ -34,6 +35,16 @@ async function findTransactionByIdOrToken(supabase, { table, tokenColumn, rawIde
 }
 
 /**
+ * Une transaction attend encore son paiement si elle est en cours, ou si elle a
+ * été marquée annulée/échouée sans commande : le client peut payer plus tard
+ * depuis la même page du prestataire, et cet argent ne doit pas se perdre.
+ */
+function isAwaitingPayment(tx, isOrder) {
+  if (!isOrder) return tx.status !== 'confirmed';
+  return tx.status === 'pending' || (tx.status === 'cancelled' && !tx.order_id);
+}
+
+/**
  * Traitement des webhooks MoneyFusion
  */
 async function handleMoneyFusionWebhook(req, res, personal) {
@@ -51,7 +62,7 @@ async function handleMoneyFusionWebhook(req, res, personal) {
   const { data: tx, error } = await supabase.from(table).select('*').eq('id', transactionId).maybeSingle();
   if (error || !tx) return res.status(404).json({ ok: false, message: 'Transaction introuvable' });
 
-  if ((isOrder && tx.status !== 'pending') || (!isOrder && tx.status === 'confirmed')) {
+  if (!isAwaitingPayment(tx, isOrder)) {
     return res.json({ ok: true, message: 'Déjà confirmée' });
   }
 
@@ -81,7 +92,10 @@ async function handleMoneyFusionWebhook(req, res, personal) {
   }
 
   if (fusionStatus === 'failure' || fusionStatus === 'no paid') {
-    await supabase.from(table).update({ status: isOrder ? 'cancelled' : 'failed' }).eq('id', transactionId);
+    // Repas : la commande expire d'elle-même (food_expire_orders). Le séquestre
+    // reste en attente pour qu'un paiement tardif soit remboursé.
+    if (type === 'food_order') return res.json({ ok: true, status: fusionStatus });
+    await supabase.from(table).update({ status: isOrder ? 'cancelled' : 'failed' }).eq('id', transactionId).eq('status', 'pending');
     return res.json({ ok: true, status: fusionStatus });
   }
 
@@ -170,8 +184,8 @@ function verifySasPaySignature(req) {
     if (process.env.NODE_ENV === 'production') {
       return { valid: false, reason: 'SASPAY_WEBHOOK_SECRET non configuré sur le serveur de production' };
     }
-    console.warn('[SasPay Webhook]: SASPAY_WEBHOOK_SECRET non configuré en dev — fallback getCheckoutSession');
-    return { valid: true, unsignedFallback: true };
+    console.warn('[SasPay Webhook]: secret absent en dev, seule l’API SasPay fait foi');
+    return { valid: false, reason: 'SASPAY_WEBHOOK_SECRET non configuré' };
   }
 
   const sigHeader = req.get('x-webhook-signature') || req.get('x-saspay-signature') || req.get('signature');
@@ -258,28 +272,18 @@ async function handleSasPayWebhook(req, res) {
   }
 
   const table = isOrder ? 'escrow_transactions' : 'monetization_transactions';
-  if ((isOrder && tx.status !== 'pending') || (!isOrder && tx.status === 'confirmed')) {
+  if (!isAwaitingPayment(tx, isOrder)) {
     return res.json({ ok: true, message: 'Déjà confirmée' });
   }
 
+  // Seule la session que NOUS avons créée pour cette transaction fait foi. Ne
+  // jamais interroger un identifiant venu du corps de la requête : le reçu d'un
+  // autre paiement réussi suffirait à valider n'importe quelle commande.
   const token = isOrder ? tx.payment_reference : tx.provider_token;
-
-  let isApiPaid = false;
-  let session = null;
-
-  if (token) {
-    session = await getCheckoutSession(token);
-    if (session && (session.status === 'PAID' || session.transaction_status === 'SUCCESS' || session.status === 'SUCCESS')) {
-      isApiPaid = true;
-    }
-  }
-
-  if (!isApiPaid && data?.id) {
-    const verifiedTx = await verifyTransaction(data.id);
-    if (verifiedTx && verifiedTx.ok && verifiedTx.status === 'SUCCESS') {
-      isApiPaid = true;
-    }
-  }
+  const session = token && UUID_RE.test(token) ? await getCheckoutSession(token) : null;
+  const isApiPaid = Boolean(
+    session?.ok && (['PAID', 'SUCCESS'].includes(session.status) || session.transaction_status === 'SUCCESS')
+  );
 
   if (!verification.valid && !isApiPaid) {
     console.warn(`[SasPay Webhook Rejected]: ${verification.reason} pour tx=${tx.id}`);
@@ -290,7 +294,8 @@ async function handleSasPayWebhook(req, res) {
 
   if (isPaid) {
     const expectedAmount = Number(tx.total_amount ?? tx.amount);
-    const sessionAmount = Number(session?.amount ?? session?.total_amount ?? data?.amount ?? expectedAmount);
+    // Un montant absent compte pour zéro : on ne suppose jamais que le compte y est.
+    const sessionAmount = Number(isApiPaid ? session.data?.amount ?? data?.amount : data?.amount) || 0;
     if (Number.isFinite(expectedAmount) && expectedAmount > 0 && sessionAmount + 1 < expectedAmount) {
       console.warn(`[SasPay Webhook]: Montant payé insuffisant tx=${tx.id} payé=${sessionAmount} attendu=${expectedAmount}`);
       return res.json({ ok: true, status: 'underpaid', paid: sessionAmount, expected: expectedAmount });
@@ -304,29 +309,37 @@ async function handleSasPayWebhook(req, res) {
     return res.json({ ok: true, status: 'paid' });
   }
 
-  if (session && ['FAILED', 'CANCELLED', 'EXPIRED'].includes(session.status)) {
-    await supabase.from(table).update({ status: isOrder ? 'cancelled' : 'failed' }).eq('id', tx.id);
+  if (session?.ok && ['FAILED', 'CANCELLED', 'EXPIRED'].includes(session.status)) {
+    if (tx.order_metadata?.kind === 'food') return res.json({ ok: true, status: session.status });
+    await supabase.from(table).update({ status: isOrder ? 'cancelled' : 'failed' }).eq('id', tx.id).eq('status', 'pending');
     return res.json({ ok: true, status: session.status });
   }
 
   return res.json({ ok: true, status: 'pending' });
 }
 
-router.post('/payment-webhook', async (req, res) => {
-  try {
-    checkConfig();
-    const payload = req.body;
-    const personal = Array.isArray(payload?.personal_Info) ? payload.personal_Info[0] : null;
-
-    if (personal) {
-      return await handleMoneyFusionWebhook(req, res, personal);
+/**
+ * Express 4 n'attrape pas les erreurs asynchrones : sans ce filet, une panne de
+ * la base ou du prestataire pendant un webhook arrêtait tout le serveur.
+ */
+function webhookRoute(handler) {
+  return async (req, res) => {
+    try {
+      checkConfig();
+      return await handler(req, res);
+    } catch (e) {
+      console.error('[Payment Webhook Exception]:', e);
+      // 500 : le prestataire renverra la notification.
+      return res.status(500).json({ ok: false, message: 'Traitement impossible, réessayez.' });
     }
-    return await handleSasPayWebhook(req, res);
-  } catch (e) {
-    return res.status(500).json({ ok: false, message: e.message });
-  }
-});
+  };
+}
 
-router.post('/saspay-webhook', handleSasPayWebhook);
+router.post('/payment-webhook', webhookLimiter, webhookRoute((req, res) => {
+  const personal = Array.isArray(req.body?.personal_Info) ? req.body.personal_Info[0] : null;
+  return personal ? handleMoneyFusionWebhook(req, res, personal) : handleSasPayWebhook(req, res);
+}));
+
+router.post('/saspay-webhook', webhookLimiter, webhookRoute(handleSasPayWebhook));
 
 module.exports = router;

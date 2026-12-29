@@ -11,8 +11,8 @@ function buildDeliveryHtml({ title, description, keywords, ogImage, canonical, b
   const safeTitle = escapeHtml(title);
   const safeDesc = escapeHtml(description);
   const safeKeywords = escapeHtml(keywords || 'DaloaDelivery, livreur Daloa, coursier moto Côte d\'Ivoire');
-  const safeImage = escapeHtml(ogImage || 'https://daloa-delivery.shop/og-image.png');
-  const safeCanonical = escapeHtml(canonical || 'https://daloa-delivery.shop');
+  const safeImage = escapeHtml(ogImage || 'https://delivery.daloamarket.com/og-image.png');
+  const safeCanonical = escapeHtml(canonical || 'https://delivery.daloamarket.com');
 
   // JSON.stringify n'échappe ni `<` ni `/` : une valeur contenant `</script>`
   // sortirait du bloc et permettrait une injection. On neutralise `<`.
@@ -73,7 +73,7 @@ async function renderDriverProfile(supabase, driverId) {
     return buildDeliveryHtml({
       title: 'Livreur non trouvé',
       description: 'Ce profil de livreur n\'existe pas ou n\'est plus disponible.',
-      canonical: `https://daloa-delivery.shop/livreur/${driverId}`,
+      canonical: `https://delivery.daloamarket.com/livreur/${driverId}`,
       bodyContent: '<h1>Livreur non trouvé</h1><p>Le profil demandé n\'est pas disponible.</p>'
     });
   }
@@ -81,12 +81,14 @@ async function renderDriverProfile(supabase, driverId) {
   const name = escapeHtml(driver.name || 'Livreur Daloa');
   const vehicle = escapeHtml(driver.vehicle_type || 'Moto');
   const desc = escapeHtml(driver.description || `Livreur professionnel (${vehicle}) disponible à Daloa.`);
-  const rating = driver.rating ? driver.rating.toFixed(1) : '5.0';
-  const avatar = driver.avatar_url || 'https://daloa-delivery.shop/og-image.png';
+  // Pas de note affichée tant que personne n'a noté : on n'invente pas un 5/5.
+  const hasRating = Number(driver.rating) > 0 && Number(driver.total_reviews) > 0;
+  const rating = hasRating ? Number(driver.rating).toFixed(1) : null;
+  const avatar = driver.avatar_url || 'https://delivery.daloamarket.com/og-image.png';
 
   const bodyContent = `
     <h1>${name} : Livreur ${vehicle} à Daloa</h1>
-    <p><strong>Note :</strong> ⭐ ${rating} / 5 (${driver.total_reviews || 0} avis)</p>
+    ${hasRating ? `<p><strong>Note :</strong> ${rating} / 5 (${driver.total_reviews} avis)</p>` : ''}
     <p><strong>Véhicule :</strong> ${vehicle}</p>
     <p><strong>Zones couvertes :</strong> ${escapeHtml((driver.coverage_zones || []).join(', ') || 'Daloa')}</p>
     <p><strong>Description :</strong> ${desc}</p>
@@ -94,17 +96,17 @@ async function renderDriverProfile(supabase, driverId) {
 
   const html = buildDeliveryHtml({
     title: `${driver.name || 'Livreur'} (${vehicle}) à Daloa`,
-    description: `${driver.name} est livreur en ${vehicle} à Daloa. ⭐ Note: ${rating}/5. ${desc}`,
+    description: `${driver.name} est livreur en ${vehicle} à Daloa.${hasRating ? ` Note : ${rating}/5.` : ''} ${desc}`,
     keywords: `${driver.name}, livreur ${vehicle} Daloa, coursier Daloa, livraison Daloa`,
     ogImage: avatar,
-    canonical: `https://daloa-delivery.shop/livreur/${driver.id}`,
+    canonical: `https://delivery.daloamarket.com/livreur/${driver.id}`,
     bodyContent,
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'LocalBusiness',
       name: driver.name,
       description: desc,
-      url: `https://daloa-delivery.shop/livreur/${driver.id}`,
+      url: `https://delivery.daloamarket.com/livreur/${driver.id}`,
       image: avatar,
       address: {
         '@type': 'PostalAddress',
@@ -112,10 +114,10 @@ async function renderDriverProfile(supabase, driverId) {
         addressRegion: 'Haut-Sassandra',
         addressCountry: 'CI'
       },
-      aggregateRating: driver.rating ? {
+      aggregateRating: hasRating ? {
         '@type': 'AggregateRating',
         ratingValue: driver.rating,
-        reviewCount: driver.total_reviews || 1
+        reviewCount: driver.total_reviews
       } : undefined
     }
   });

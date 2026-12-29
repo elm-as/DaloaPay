@@ -6,7 +6,7 @@ const { sendPushToUser } = require('../services/push');
 
 // Webhook pour le résultat des Payouts (MoneyFusion & SasPay)
 router.post('/payout-webhook', requireWebhookSecret(ENV.PAYOUT_WEBHOOK_SECRET, 'x-payout-webhook-secret'), async (req, res) => {
-  console.log('[Webhook Payout Received] Payload:', JSON.stringify(req.body));
+  console.log('[Webhook Payout Received]', req.body?.event, String(req.body?.tokenPay || req.body?.id || '').slice(-6));
   try {
     checkConfig();
     const { event, tokenPay, message, id } = req.body;
@@ -25,8 +25,10 @@ router.post('/payout-webhook', requireWebhookSecret(ENV.PAYOUT_WEBHOOK_SECRET, '
     if (isSuccess) {
       const { data: updated, error: updateErr } = await supabase
         .from('payouts')
-        .update({ status: 'paid', completed_at: new Date().toISOString() })
+        .update({ status: 'paid', completed_at: new Date().toISOString(), failure_reason: null })
         .eq('provider_token', refToken)
+        // Une notification renvoyée ne doit ni changer un versement clos, ni prévenir deux fois.
+        .not('status', 'in', '(paid,completed)')
         .select('id, user_id, type, amount')
         .maybeSingle();
       if (updateErr) throw updateErr;
@@ -47,6 +49,7 @@ router.post('/payout-webhook', requireWebhookSecret(ENV.PAYOUT_WEBHOOK_SECRET, '
         .from('payouts')
         .update({ status: 'failed', failure_reason: message || 'Annulé par passerelle de paiement' })
         .eq('provider_token', refToken)
+        .eq('status', 'processing')
         .select('id, user_id, type, amount')
         .maybeSingle();
       if (updateErr) throw updateErr;
@@ -67,7 +70,7 @@ router.post('/payout-webhook', requireWebhookSecret(ENV.PAYOUT_WEBHOOK_SECRET, '
     return res.json({ ok: true });
   } catch (e) {
     console.error('[Webhook Payout Exception]:', e);
-    return res.status(500).json({ ok: false, message: e.message });
+    return res.status(500).json({ ok: false, message: 'Traitement impossible, réessayez.' });
   }
 });
 

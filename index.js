@@ -22,6 +22,18 @@ const { seoPrerenderMiddleware } = require('./seo/prerenderMiddleware');
 
 const app = express();
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// En-têtes de sécurité de base (API JSON et pages pour robots, sans script).
+app.use((_req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  });
+  next();
+});
 
 // 1. CORS
 app.use(corsMiddleware);
@@ -57,14 +69,19 @@ app.use('/', require('./routes/engagement'));
 
 // 6. Gestionnaire d'erreurs global
 app.use((err, req, res, next) => {
-  console.error('[Server Unhandled Error]:', err);
-  res.status(500).json({ success: false, message: err.message || 'Erreur interne du serveur' });
+  // Corps illisible ou trop gros : c'est la requête qui est en cause, pas le serveur.
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error('[Server Unhandled Error]:', err);
+  res.status(status).json({
+    success: false,
+    message: status === 500 ? 'Erreur interne du serveur' : 'Requête invalide.',
+  });
 });
 
 // 7. Démarrage de l'écoute HTTP
 const PORT = ENV.PORT;
-console.log('FUSION_API_URL from env:', JSON.stringify(ENV.FUSION_API_URL));
-console.log('SUPABASE_URL from env:', JSON.stringify(ENV.SUPABASE_URL));
+if (!ENV.FUSION_API_URL) console.error('[Config] FUSION_API_URL manquante : aucun paiement MoneyFusion possible.');
+if (!ENV.SUPABASE_URL || !ENV.SUPABASE_SERVICE_ROLE_KEY) console.error('[Config] Accès Supabase incomplet.');
 app.listen(PORT, () => console.log(`Payment & Push API running on port ${PORT}`));
 
 // 8. Balayage automatique (toutes les 15 min) des courses acceptées mais non ramassées > 3h30 (210 min)

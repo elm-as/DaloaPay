@@ -89,6 +89,17 @@ async function requireAdminUser(req, res, next) {
   });
 }
 
+/**
+ * Tâches planifiées : le secret machine (en-tête ou URL, pour les planificateurs
+ * qui ne savent pas envoyer d'en-tête), sinon un administrateur connecté. Un
+ * simple compte client ne suffit pas : ces tâches écrivent à tout le monde.
+ */
+function allowSecretOrAdminUser(req, res, next) {
+  const secretCandidate = req.get('x-admin-secret') || req.query.secret || req.query.key || req.query.token;
+  if (ENV.ADMIN_SECRET && secretMatches(secretCandidate, ENV.ADMIN_SECRET)) return next();
+  return requireAdminUser(req, res, next);
+}
+
 function requireWebhookSecret(secret, headerName) {
   return (req, res, next) => {
     if (!secret) {
@@ -107,6 +118,7 @@ function requireWebhookSecret(secret, headerName) {
 module.exports = {
   requireAdminSecret,
   allowSecretOrAuthenticatedUser,
+  allowSecretOrAdminUser,
   requireAuthenticatedUser,
   requireAdminUser,
   requireWebhookSecret,

@@ -14,9 +14,9 @@ const options = {
 const data = JSON.stringify({
   type: 'seller_badge',
   amount: 1000,
-  customerName: 'Oulobo Elmas',
+  customerName: 'Client Test',
   customerPhone: '0123456789',
-  userId: 'af3721dd-6c4d-4709-930b-2f509f16e428'
+  userId: '00000000-0000-0000-0000-000000000000'
 });
 
 console.log('Testing API...');

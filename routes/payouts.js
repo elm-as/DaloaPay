@@ -3,6 +3,7 @@ const router = express.Router();
 const { ENV, checkConfig, getSupabaseAdminClient, secretMatches } = require('../config/env');
 const { payoutLimiter } = require('../config/rate-limiters');
 const { allowSecretOrAuthenticatedUser, requireAdminUser } = require('../middlewares/auth');
+const { classifyMoneyFusionWithdraw } = require('../services/payout-outcome');
 const { sendWithdraw } = require('../services/moneyfusion');
 const { sendSasPayPayout } = require('../services/saspay');
 
@@ -78,7 +79,8 @@ router.post('/process-payouts', allowSecretOrAuthenticatedUser, payoutLimiter, a
     const { data: payRow } = await supabase.from('system_settings').select('value').eq('key', 'payment_settings').maybeSingle();
     const payConfig = payRow?.value || {};
     const defaultProvider = payConfig.provider || ENV.PAYMENT_PROVIDER || 'moneyfusion';
-    const forcedProvider = req.query.provider && ['saspay', 'moneyfusion'].includes(req.query.provider) ? req.query.provider : null;
+    // Choisir la passerelle est réservé à l'administration.
+    const forcedProvider = isAdminCall && req.query.provider && ['saspay', 'moneyfusion'].includes(req.query.provider) ? req.query.provider : null;
 
     const results = [];
     const MONEYFUSION_PRIVATE_KEY = ENV.MONEYFUSION_PRIVATE_KEY;
@@ -163,29 +165,13 @@ router.post('/process-payouts', allowSecretOrAuthenticatedUser, payoutLimiter, a
           // après coup ce que MoneyFusion a répondu.
           const providerResponse = { ...result, received_at: new Date().toISOString() };
           console.log(`[payouts] MoneyFusion ${payout.id}:`, JSON.stringify(result));
-          if (result.statut === true && result.tokenPay) {
-            await supabase.from('payouts').update({
-              provider_token: result.tokenPay,
-              provider_response: providerResponse,
-            }).eq('id', payout.id);
-            results.push({ id: payout.id, status: 'processing', token: result.tokenPay, provider: 'moneyfusion' });
-          } else if (result.statut === true) {
-            // Accepté sans numéro de suivi : on ne peut ni le suivre ni le relancer
-            // sans risquer de payer deux fois. Il reste "processing" (pas "failed",
-            // que retry_failed renverrait) avec une note pour vérification manuelle.
-            await supabase.from('payouts').update({
-              provider_response: providerResponse,
-              failure_reason: `Accepté sans tokenPay : vérifier auprès de MoneyFusion avant toute relance (${result.message || 'pas de message'})`,
-            }).eq('id', payout.id);
-            results.push({ id: payout.id, status: 'processing', token: null, warning: 'missing_tokenPay', message: result.message, provider: 'moneyfusion' });
-          } else {
-            await supabase.from('payouts').update({
-              status: 'failed',
-              failure_reason: result.message || 'Erreur API MoneyFusion',
-              provider_response: providerResponse,
-            }).eq('id', payout.id);
-            results.push({ id: payout.id, status: 'failed', reason: result.message, provider: 'moneyfusion' });
-          }
+          const outcome = classifyMoneyFusionWithdraw(result);
+          const { error: saveErr } = await supabase
+            .from('payouts')
+            .update({ ...outcome.update, provider_response: providerResponse })
+            .eq('id', payout.id);
+          if (saveErr) console.error(`[payouts] ${payout.id}: résultat non enregistré:`, saveErr.message);
+          results.push({ id: payout.id, ...outcome.report, provider: 'moneyfusion' });
         }
       } catch (err) {
         await supabase.from('payouts').update({
@@ -220,9 +206,11 @@ router.post('/process-payouts', allowSecretOrAuthenticatedUser, payoutLimiter, a
       }
     }
 
-    return res.json({ success: true, processed: payouts.length, results });
+    // Le détail des virements (bénéficiaires, jetons) ne regarde que l'administration.
+    return res.json({ success: true, processed: payouts.length, ...(isAdminCall ? { results } : {}) });
   } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
+    console.error('[payouts]', e);
+    return res.status(500).json({ success: false, message: 'Opération impossible pour le moment.' });
   }
 });
 
@@ -263,7 +251,8 @@ router.post('/retry-payout/:id', allowSecretOrAuthenticatedUser, payoutLimiter, 
 
     return res.json({ success: true, message: 'Versement réinitialisé en attente avec succès.' });
   } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
+    console.error('[payouts]', e);
+    return res.status(500).json({ success: false, message: 'Opération impossible pour le moment.' });
   }
 });
 
@@ -283,11 +272,7 @@ router.post('/mark-payout-manual/:id', requireAdminUser, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Versement introuvable' });
     }
 
-    if (payout.status === 'paid') {
-      return res.status(409).json({ success: false, message: 'Ce versement a déjà été payé.' });
-    }
-
-    const { error: updateErr } = await supabase
+    const { data: marked, error: updateErr } = await supabase
       .from('payouts')
       .update({
         status: 'paid',
@@ -295,9 +280,14 @@ router.post('/mark-payout-manual/:id', requireAdminUser, async (req, res) => {
         provider_token: `manual_advance:${adminId.slice(0, 8)}:${payoutId.slice(0, 8)}`,
         failure_reason: null,
       })
-      .eq('id', payoutId);
+      .eq('id', payoutId)
+      .not('status', 'in', '(paid,completed)')
+      .select('id');
 
     if (updateErr) throw updateErr;
+    if (!marked || marked.length === 0) {
+      return res.status(409).json({ success: false, message: 'Ce versement a déjà été payé.' });
+    }
 
     try {
       await supabase.from('admin_financial_audit_logs').insert({
@@ -320,7 +310,8 @@ router.post('/mark-payout-manual/:id', requireAdminUser, async (req, res) => {
 
     return res.json({ success: true, message: 'Versement marqué comme payé manuellement avec succès.' });
   } catch (e) {
-    return res.status(500).json({ success: false, message: e.message });
+    console.error('[payouts]', e);
+    return res.status(500).json({ success: false, message: 'Opération impossible pour le moment.' });
   }
 });
 

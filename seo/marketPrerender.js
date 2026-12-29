@@ -31,8 +31,8 @@ function buildHtml({ title, description, keywords, ogImage, canonical, bodyConte
   const safeTitle = escapeHtml(title);
   const safeDesc = escapeHtml(description);
   const safeKeywords = escapeHtml(keywords || 'DaloaMarket, annonces Daloa, Côte d\'Ivoire');
-  const safeImage = escapeHtml(ogImage || 'https://daloamarket.shop/og-image.png');
-  const safeCanonical = escapeHtml(canonical || 'https://daloamarket.shop');
+  const safeImage = escapeHtml(ogImage || 'https://daloamarket.com/og-image.png');
+  const safeCanonical = escapeHtml(canonical || 'https://daloamarket.com');
 
   // JSON.stringify n'échappe ni `<` ni `/` : une valeur contenant `</script>`
   // sortirait du bloc et permettrait une injection. On neutralise `<`.
@@ -111,15 +111,15 @@ async function renderCategoryPage(supabase, slug) {
     title: `${config.label} à Daloa`,
     description: config.desc,
     keywords: `${config.label}, annonces Daloa, acheter ${config.label} Côte d'Ivoire`,
-    ogImage: items[0]?.photos?.[0] || 'https://daloamarket.shop/og-image.png',
-    canonical: `https://daloamarket.shop/c/${slug}`,
+    ogImage: items[0]?.photos?.[0] || 'https://daloamarket.com/og-image.png',
+    canonical: `https://daloamarket.com/c/${slug}`,
     bodyContent: listHtml,
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'CollectionPage',
       name: `${config.label} à Daloa | DaloaMarket`,
       description: config.desc,
-      url: `https://daloamarket.shop/c/${slug}`
+      url: `https://daloamarket.com/c/${slug}`
     }
   });
 

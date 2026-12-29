@@ -334,7 +334,8 @@ router.post('/create-payment', requireAuthenticatedUser, createPaymentLimiter, a
           customerName: resolvedName || 'Client DaloaMarket',
           customerPhone: cleanPhone ? `+225${cleanPhone}` : '',
           returnUrl,
-          metadata: { userId, transactionId, type, ...(metadata || {}), ...(orderInput || {}) },
+          // Nos identifiants en dernier : le client ne doit pas pouvoir les remplacer.
+          metadata: { ...(metadata || {}), ...(orderInput || {}), userId, transactionId, type },
         });
 
         if (!saspayRes.ok || !saspayRes.checkout_url) {

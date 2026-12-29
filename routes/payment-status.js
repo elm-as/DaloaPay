@@ -31,8 +31,10 @@ async function resolveProviderOutcome(token, expectedAmount) {
   const isSasPay = UUID_RE.test(token);
   if (isSasPay) {
     const session = await getCheckoutSession(token);
-    const isPaid = Boolean(session && ['PAID', 'SUCCESS'].includes(session.status || session.transaction_status));
-    const isFailure = Boolean(session && ['FAILED', 'CANCELLED', 'EXPIRED'].includes(session.status));
+    const isPaid = Boolean(
+      session?.ok && (['PAID', 'SUCCESS'].includes(session.status) || session.transaction_status === 'SUCCESS')
+    );
+    const isFailure = Boolean(session?.ok && ['FAILED', 'CANCELLED', 'EXPIRED'].includes(session.status));
     return { provider: 'saspay', isPaid, isFailure };
   }
 
@@ -46,7 +48,9 @@ async function resolveProviderOutcome(token, expectedAmount) {
 }
 
 async function buildEscrowStatusResponse(supabase, escrow) {
-  if (escrow.status !== 'pending') {
+  // Annulé sans commande : le client a pu payer après coup, on revérifie.
+  const isRecoverable = escrow.status === 'cancelled' && !escrow.order_id && escrow.payment_reference;
+  if (escrow.status !== 'pending' && !isRecoverable) {
     return {
       success: true,
       status: STATUS_MAP[escrow.status] || 'unknown',
@@ -83,12 +87,16 @@ async function buildEscrowStatusResponse(supabase, escrow) {
       };
     }
     if (outcome.isFailure) {
-      await supabase.from('escrow_transactions').update({ status: 'cancelled' }).eq('id', escrow.id);
+      // Repas : la commande expire d'elle-même, un paiement tardif sera remboursé.
+      if (escrow.order_metadata?.kind === 'food') return { success: true, status: 'failure', transactionId: escrow.id };
+      await supabase.from('escrow_transactions').update({ status: 'cancelled' }).eq('id', escrow.id).eq('status', 'pending');
       return { success: true, status: 'failure', transactionId: escrow.id };
     }
   } catch (providerErr) {
     console.warn('[check-payment] Escrow verification warning:', providerErr.message);
   }
+
+  if (isRecoverable) return { success: true, status: 'failure', transactionId: escrow.id };
 
   return {
     success: true,
@@ -127,7 +135,7 @@ async function buildMonetizationStatusResponse(supabase, tx) {
       };
     }
     if (outcome.isFailure) {
-      await supabase.from('monetization_transactions').update({ status: 'failed' }).eq('id', tx.id);
+      await supabase.from('monetization_transactions').update({ status: 'failed' }).eq('id', tx.id).eq('status', 'pending');
       return { success: true, status: 'failure', transactionId: tx.id };
     }
   } catch (providerErr) {
@@ -169,7 +177,7 @@ router.get('/check-payment', checkPaymentLimiter, async (req, res) => {
     return res.status(404).json({ success: false, message: 'Transaction introuvable', status: 'unknown' });
   } catch (e) {
     console.error('ERROR /check-payment:', e.message || e);
-    return res.status(500).json({ success: false, message: e.message, status: 'unknown' });
+    return res.status(500).json({ success: false, message: 'Vérification impossible pour le moment.', status: 'unknown' });
   }
 });
 

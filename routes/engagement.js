@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { requireAuthenticatedUser, requireAdminUser, allowSecretOrAuthenticatedUser } = require('../middlewares/auth');
+const { requireAuthenticatedUser, requireAdminUser, allowSecretOrAdminUser } = require('../middlewares/auth');
 const {
   fetchListingEngagementSignals,
   fetchMarketplaceProofStats,
@@ -49,7 +49,7 @@ router.post('/api/engagement/run-nudges', requireAdminUser, async (req, res) => 
   }
 });
 
-router.get('/jobs/engagement-nudges', allowSecretOrAuthenticatedUser, async (req, res) => {
+router.get('/jobs/engagement-nudges', allowSecretOrAdminUser, async (req, res) => {
   try {
     const dryRun = req.query.dryRun === '1' || req.query.dryRun === 'true';
     const result = await executeBehavioralNudges({ dryRun });

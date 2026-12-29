@@ -6,8 +6,9 @@ const generateOTP = () => crypto.randomInt(100000, 1000000).toString();
 
 /**
  * Crée les commandes et courses à partir d'un séquestre financé.
- * Idempotent et atomique : un UPDATE conditionnel `pending → funded` garantit
- * qu'un seul appel (webhook ou polling) crée les commandes.
+ * Idempotent et atomique : un UPDATE conditionnel vers `funded` garantit qu'un
+ * seul appel (webhook ou polling) crée les commandes. Un séquestre `cancelled`
+ * sans commande est accepté : le client a payé après un premier échec.
  */
 async function createOrderFromEscrow(supabase, escrow, personalInfo) {
   // DaloaFood : la commande existe déjà, on la passe en « payée » (ou on rembourse si elle a expiré).
@@ -28,7 +29,8 @@ async function createOrderFromEscrow(supabase, escrow, personalInfo) {
     .from('escrow_transactions')
     .update({ status: 'funded', funded_at: new Date().toISOString() })
     .eq('id', escrow.id)
-    .eq('status', 'pending')
+    .in('status', ['pending', 'cancelled'])
+    .is('order_id', null)
     .select('id')
     .maybeSingle();
 
@@ -42,19 +44,31 @@ async function createOrderFromEscrow(supabase, escrow, personalInfo) {
     return current?.order_id || null;
   }
 
+  const createdOrderIds = [];
   try {
-    return await createOrdersForClaimedEscrow(supabase, escrow, personalInfo);
+    return await createOrdersForClaimedEscrow(supabase, escrow, personalInfo, createdOrderIds);
   } catch (err) {
+    if (createdOrderIds.length > 0) {
+      // Une commande existe déjà : rendre le séquestre ferait recréer la même
+      // commande à chaque vérification (26 doublons le 21/12/2026). On le laisse
+      // financé et on demande une reprise manuelle.
+      console.error(
+        `[escrow][REPRISE MANUELLE] séquestre ${escrow.id} payé, création interrompue après ` +
+          `les commandes ${createdOrderIds.join(', ')}:`,
+        err
+      );
+      throw err;
+    }
     await supabase
       .from('escrow_transactions')
-      .update({ status: 'pending', funded_at: null })
+      .update({ status: escrow.status === 'cancelled' ? 'cancelled' : 'pending', funded_at: null })
       .eq('id', escrow.id)
       .is('order_id', null);
     throw err;
   }
 }
 
-async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
+async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo, orderIds = []) {
   const meta = escrow.order_metadata || {};
   const rawItems = Array.isArray(meta.items) && meta.items.length > 0 ? meta.items : [meta];
   const isLegacySingle = rawItems.length === 1 && meta.items == null;
@@ -93,7 +107,6 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
   }
 
   let firstOrderId = null;
-  const orderIds = [];
 
   for (const [sellerId, group] of groups.entries()) {
     const productAmount = group.reduce((s, i) => s + (i.product_amount || 0), 0);
@@ -155,7 +168,7 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
     if (sellerIndex === 0) {
       firstOrderId = order.id;
       // Mise à jour du séquestre principal avec les montants exacts du vendeur 1
-      await supabase
+      const { error: linkErr } = await supabase
         .from('escrow_transactions')
         .update({
           order_id: order.id,
@@ -167,10 +180,11 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
           platform_fee: platformFee + sellerCommission + driverCommission,
         })
         .eq('id', escrow.id);
+      if (linkErr) throw new Error(`Séquestre non relié à la commande ${order.id}: ${linkErr.message}`);
     } else {
       // Séquestre dédié pour chaque vendeur supplémentaire afin que verify_delivery
       // et complete_pickup_order déclenchent le versement exact de chaque vendeur et livreur.
-      await supabase.from('escrow_transactions').insert({
+      const { error: splitErr } = await supabase.from('escrow_transactions').insert({
         order_id: order.id,
         buyer_id: escrow.buyer_id,
         seller_id: sellerId,
@@ -190,6 +204,7 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo) {
           delivery_mode: deliveryMode,
         },
       });
+      if (splitErr) throw new Error(`Séquestre du vendeur ${sellerId} non créé: ${splitErr.message}`);
     }
 
     const itemsPayload = group.map((i) => ({

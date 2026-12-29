@@ -169,7 +169,17 @@ router.post('/admin/orders/cancel', requireAdminUser, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Identifiant de commande requis.' });
     }
 
+    // Annuler ne rembourse pas : on prévient si l'argent du client est chez nous.
+    let paidOnline = false;
     if (orderId) {
+      const { data: heldEscrow } = await supabase
+        .from('escrow_transactions')
+        .select('id')
+        .eq('order_id', orderId)
+        .in('status', ['funded', 'disputed'])
+        .limit(1);
+      paidOnline = Boolean(heldEscrow?.length);
+
       const { error: ordErr } = await supabase
         .from('orders')
         .update({ status: 'cancelled' })
@@ -190,7 +200,13 @@ router.post('/admin/orders/cancel', requireAdminUser, async (req, res) => {
         .eq('order_id', orderId);
     }
 
-    return res.json({ success: true, message: 'Commande annulée avec succès.' });
+    return res.json({
+      success: true,
+      refund_required: paidOnline,
+      message: paidOnline
+        ? 'Commande annulée. Elle était payée en ligne : le remboursement du client reste à faire.'
+        : 'Commande annulée avec succès.',
+    });
   } catch (err) {
     console.error('[POST /admin/orders/cancel Error]:', err);
     return res.status(500).json({ success: false, message: err.message || 'Impossible d’annuler la commande.' });
