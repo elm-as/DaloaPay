@@ -145,6 +145,21 @@ test('plusieurs vendeurs : une commande et un séquestre chacun, sans doublon si
   });
 });
 
+test('commande enregistrée mais réponse perdue : on la reprend, sans doublon', async () => {
+  await withServer(setup(escrow(), { [NOTIF]: fusion('paid') }), async ({ call, db }) => {
+    db.failures.push({ table: 'orders', mode: 'insert', written: true });
+    for (let i = 0; i < 3; i++) await call('GET', `/check-payment?transactionId=${ESCROW}`);
+    assert.equal(db.tables.orders.length, 1, 'une seule commande malgré les nouvelles vérifications');
+    db.failures.length = 0;
+    const res = await call('GET', `/check-payment?transactionId=${ESCROW}`);
+    assert.equal(res.body.status, 'paid');
+    assert.equal(res.body.order_id, db.tables.orders[0].id);
+    assert.equal(db.tables.orders.length, 1);
+    assert.equal(db.tables.order_items.length, 1);
+    assert.equal(db.tables.delivery_assignments.length, 1);
+  });
+});
+
 test('le client ne peut pas remplacer nos identifiants dans un paiement SasPay', async () => {
   let sent;
   const answers = { 'https://saspay.test/api/checkout-sessions/': (_u, init) => { sent = JSON.parse(init.body); return { id: SESSION, checkout_url: 'https://saspay.test/p' }; } };

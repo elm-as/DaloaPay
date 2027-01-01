@@ -1,6 +1,9 @@
 /** Base en mémoire : juste ce qu'il faut du client Supabase pour les tests. */
 let sequence = 0;
 
+/** Index uniques de la vraie base dont dépendent les tests. */
+const UNIQUE = { orders: ['source_escrow_id', 'seller_id'] };
+
 class Query {
   constructor(db, table) {
     Object.assign(this, { db, table, filters: [], mode: 'select', payload: null, one: false, max: null });
@@ -27,16 +30,23 @@ class Query {
 
   run() {
     const failure = this.db.failures.find((f) => f.table === this.table && f.mode === this.mode && (!f.when || f.when(this.payload)));
-    if (failure) return { data: null, error: { message: failure.message || 'panne simulée' } };
+    const error = failure && { message: failure.message || 'panne simulée' };
+    if (error && !failure.written) return { data: null, error };
     const rows = (this.db.tables[this.table] ||= []);
     let result;
     if (this.mode === 'insert') {
       result = [].concat(this.payload).map((r) => ({ id: `${this.table}-${++sequence}`, ...r }));
+      const cols = UNIQUE[this.table];
+      if (cols && result.some((n) => rows.some((r) => cols.every((c) => n[c] != null && n[c] === r[c])))) {
+        return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+      }
       rows.push(...result);
     } else {
       result = rows.filter((r) => this.filters.every((f) => f(r)));
       if (this.mode === 'update') result.forEach((r) => Object.assign(r, this.payload));
     }
+    // Réponse perdue : la base a écrit, mais le serveur reçoit une erreur.
+    if (error) return { data: null, error };
     if (this.max != null) result = result.slice(0, this.max);
     const data = structuredClone(result);
     return { data: this.one ? data[0] || null : data, error: null };

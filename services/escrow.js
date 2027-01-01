@@ -123,9 +123,10 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo, orde
     const orderTotal = Math.max(0, productAmount + deliveryFee + platformFee);
     const first = group[0];
 
-    const { data: order, error: orderErr } = await supabase
+    let { data: order, error: orderErr } = await supabase
       .from('orders')
       .insert({
+        source_escrow_id: escrow.id,
         buyer_id: escrow.buyer_id,
         seller_id: sellerId,
         listing_id: first.listing_id,
@@ -155,6 +156,16 @@ async function createOrdersForClaimedEscrow(supabase, escrow, personalInfo, orde
       })
       .select('id')
       .single();
+
+    // Déjà enregistrée par un essai dont la réponse s'est perdue : on la reprend.
+    if (orderErr?.code === '23505') {
+      ({ data: order, error: orderErr } = await supabase
+        .from('orders')
+        .select('id')
+        .eq('source_escrow_id', escrow.id)
+        .eq('seller_id', sellerId)
+        .maybeSingle());
+    }
 
     if (orderErr || !order) {
       console.error('Order creation error:', orderErr);
